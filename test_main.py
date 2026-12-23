@@ -15,3 +15,9 @@ def test_version():
     response = client.get("/version")
     assert response.status_code ==200
     assert response.json() == {"version": "0.1.0"}
+
+
+def test_info():
+    response = client.get("/info")
+    assert response.status_code == 200
+    assert response.json() == {"name": "IncidentIQ"}

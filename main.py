@@ -10,3 +10,8 @@ def health():
 @app.get("/version")
 def version():
     return {"version": "0.1.0"}
+
+
+@app.get("/info")
+def info():
+    return {"name" : "IncidentIQ"}
