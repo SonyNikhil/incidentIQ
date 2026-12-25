@@ -16,4 +16,15 @@ class IncidentCreate(BaseModel):
 class IncidentRead(IncidentCreate):
     id: int
     model_config = ConfigDict(from_attributes = True)
+
+
+class IncidentSummary(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    summary: str = Field(min_length=1)
+    unverified_questions: list[str] = Field(min_length =1)
+    possible_impact: str = Field(min_length=1)
+    next_steps: list[str] = Field(min_length=1)
+
+
     

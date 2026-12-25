@@ -6,8 +6,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from database import get_db
-from schemas import IncidentCreate, IncidentRead, Status
+from schemas import IncidentCreate, IncidentRead, IncidentSummary, Status
 import repository
+
+from ai_summary import SummaryTimeout, SummaryInvalidOutput, SummaryUnavailable
+
+from ai_summary import summarize_incident
 
 app = FastAPI()
 DbSession = Annotated[Session, Depends(get_db)]
@@ -53,3 +57,19 @@ def list_incidents(db: DbSession, limit: int = Query(default = 20, ge = 1, le = 
 
     return repository.list_incidents(db, limit, offset, status)
 
+
+@app.post("/incidents/{incident_id}/summary", response_model=IncidentSummary)
+def create_incident_summary(incident_id: int, db: DbSession):
+    incident = repository.get_incident(db, incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    try:
+        return summarize_incident(incident)
+    except SummaryTimeout:
+        raise HTTPException(status_code= 504, detail = "Summary provider timed out")
+    except SummaryInvalidOutput:
+        raise HTTPException(status_code=502, detail="Invalid summary from provider")
+    except SummaryUnavailable:
+        raise HTTPException(status_code=503, detail="Summary provider unavailable")
+
+    
