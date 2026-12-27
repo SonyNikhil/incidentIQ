@@ -6,12 +6,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from database import get_db
-from schemas import IncidentCreate, IncidentRead, IncidentSummary, Status
+from schemas import IncidentCreate, IncidentRead, IncidentSummary, Status, DocumentCreate, DocumentRead, DocumentChunkRead
 import repository
 
 from ai_summary import SummaryTimeout, SummaryInvalidOutput, SummaryUnavailable
 
 from ai_summary import summarize_incident
+
+from retrieval import build_chunks, search_chunks
 
 app = FastAPI()
 DbSession = Annotated[Session, Depends(get_db)]
@@ -72,4 +74,36 @@ def create_incident_summary(incident_id: int, db: DbSession):
     except SummaryUnavailable:
         raise HTTPException(status_code=503, detail="Summary provider unavailable")
 
+
+@app.post("/applications/{application_id}/documents", response_model = DocumentRead, status_code=201)
+def publish_document(application_id: int, data: DocumentCreate, db: DbSession):
+    if repository.get_application(db, application_id) is None:
+        raise HTTPException(status_code = 404, detail = "Application not Found")
+
+    try:
+        return repository.publish_document(db, application_id, data)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code = 409, detail = " Document version conflict, please retry")
     
+
+
+
+
+@app.get(
+    "/applications/{application_id}/documents/search",
+    response_model=list[DocumentChunkRead],
+)
+def search_documents(
+    application_id: int,
+    db: DbSession,
+    query: str = Query(min_length=1, max_length=500),
+    limit: int = Query(default=5, ge=1, le=10),
+):
+    if repository.get_application(db, application_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Application not found",
+        )
+
+    return search_chunks(db, application_id, query, limit)

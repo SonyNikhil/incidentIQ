@@ -12,6 +12,10 @@ from main import app
 from seed import seed_demo
 import ai_summary
 
+from sqlalchemy import select
+from models import Application, Document, DocumentChunk
+from retrieval import split_text, embed_text, cosine_similarity
+
 
 @pytest.fixture
 def incident_client(tmp_path, monkeypatch):
@@ -149,4 +153,148 @@ def test_summary_unavailable(incident_client, monkeypatch):
     response = client.post(f"/incidents/{incident_id}/summary")
     assert response.status_code == 503
     assert response.json()["detail"] == "Summary provider unavailable"
-    
+
+
+def test_document_publish_versions(incident_client, tmp_path):
+    client, service_id = incident_client
+    response = client.post("/applications/1/documents", json={
+        "name": "Latency Policy",
+        "description": "Syntheic latency runbook",
+        "content": "Payment API latency threshold is 3 seconds"
+    })
+    assert response.status_code == 201
+    assert response.json()["version"] == 1
+    assert response.json()["status"] == "active"
+
+    second_response = client.post("/applications/1/documents",
+                                  json={
+                                      "name": "Latency Policy",
+                                      "description": "Synthetic latency runbook",
+                                      "content": "Payment API latency threshold is 2 seconds",
+
+                                  },
+                                )
+
+    assert second_response.status_code == 201
+    assert second_response.json()["version"] == 2
+    assert second_response.json()["status"] == "active"
+    assert second_response.json()["id"] != response.json()["id"]
+
+
+    old_id = response.json()["id"]
+    new_id = second_response.json()["id"]
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
+
+    try:
+        with Session(engine) as db:
+            old = db.get(Document, old_id)
+            new = db.get(Document, new_id)
+
+            assert old.status == "superseded"
+            assert new.status == "active"
+            assert "3 seconds" in old.content
+
+            old_chunks = list(db.scalars(
+                select(DocumentChunk).where(
+                    DocumentChunk.document_id == old_id
+                )
+            ))
+            assert len(old_chunks) > 0
+
+            other_app = Application(name="Other Commerce")
+            db.add(other_app)
+            db.commit()
+            db.refresh(other_app)
+            other_app_id = other_app.id
+
+    finally:
+        engine.dispose()
+
+    other = client.post(
+        f"/applications/{other_app_id}/documents",
+        json={
+            "name": "Latency Policy",
+            "description": "Synthetic policy for another app",
+            "content": "Payment API latency threshold is 9 seconds.",
+        },
+    )
+
+    assert other.status_code == 201
+    assert other.json()["version"] == 1
+
+    search = client.get(
+        "/applications/1/documents/search",
+        params={"query": "payment API latency threshold", "limit": 10},
+    )
+
+    assert search.status_code == 200
+
+    hits = search.json()
+
+    assert len(hits) > 0
+    assert all(hit["application_id"] == 1 for hit in hits)
+    assert all(hit["document_id"] != old_id for hit in hits)
+    assert all(
+        hit["document_id"] != other.json()["id"]
+        for hit in hits
+    )
+
+    current_policy = [
+        hit for hit in hits
+        if hit["document_name"] == "Latency Policy"
+    ]
+
+    assert current_policy
+    assert all(hit["version"] == 2 for hit in current_policy)
+    assert any("2 seconds" in hit["content"] for hit in current_policy)
+
+
+
+def test_document_validation(incident_client):
+    client, service_id = incident_client
+
+    data = {
+        "name": "Latency Policy",
+        "description": "Synthetic policy",
+        "content": "Payment latency threshold is 2 seconds.",
+    }
+
+    assert client.post(
+        "/applications/999999/documents", json=data
+    ).status_code == 404
+
+    invalid_data = {**data, "content": "   "}
+
+    assert client.post(
+        "/applications/1/documents", json=invalid_data
+    ).status_code == 422
+
+    assert client.get(
+        "/applications/999999/documents/search",
+        params={"query": "latency"},
+    ).status_code == 404
+
+    assert client.get(
+        "/applications/1/documents/search",
+        params={"query": "latency", "limit": 0},
+    ).status_code == 422
+
+
+
+def test_chunks_and_similarity():
+    assert split_text("A B C D E F G H", 4, 1) == [
+        "A B C D",
+        "D E F G",
+        "G H",
+    ]
+
+    vector = embed_text("payment latency")
+    same = embed_text("payment latency")
+    different = embed_text("database storage")
+
+    assert len(vector) == 512
+    assert cosine_similarity(vector, same) == pytest.approx(1.0)
+    assert cosine_similarity(vector, same) > cosine_similarity(
+        vector, different
+    )

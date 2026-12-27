@@ -27,4 +27,28 @@ class IncidentSummary(BaseModel):
     next_steps: list[str] = Field(min_length=1)
 
 
-    
+class DocumentCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace = True, extra = "forbid")
+
+    name: str = Field(min_length = 1, max_length = 100)
+    description: str = Field(min_length = 1, max_length = 2000)
+    content: str = Field(min_length = 1, max_length = 50000)
+
+
+class DocumentRead(DocumentCreate):
+    model_config = ConfigDict(from_attributes = True)
+
+    id: int = Field(gt = 0)
+    application_id: int = Field(gt = 0)
+    version: int = Field(gt = 0)
+    status: str = Field(Literal["active", "superseded"])
+
+
+class DocumentChunkRead(BaseModel):
+    document_id: int
+    application_id: int
+    document_name: str
+    version: int
+    chunk_index: int
+    content: str
+    score: float
