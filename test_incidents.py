@@ -16,6 +16,12 @@ from sqlalchemy import select
 from models import Application, Document, DocumentChunk
 from retrieval import split_text, embed_text, cosine_similarity
 
+import main
+from grounded_answer import generate_grounded_answer
+from test_grounded_answer import FakeModel
+
+
+from grounded_answer import GroundedAnswerInvalidOutput, GroundedAnswerUnavailable
 
 @pytest.fixture
 def incident_client(tmp_path, monkeypatch):
@@ -298,3 +304,58 @@ def test_chunks_and_similarity():
     assert cosine_similarity(vector, same) > cosine_similarity(
         vector, different
     )
+
+
+def test_grounded_answer_endpoint(incident_client, monkeypatch):
+    client, _ = incident_client
+
+    chunk = {
+        "document_id": 2,
+        "name": "Payments Runbook",
+        "version": 2,
+        "chunk_index": 0,
+        "content": "Payment API latency threshold is 2 seconds."
+    }
+
+    monkeypatch.setattr(main, "semantic_search", lambda *args: [chunk])
+
+    def fake_generate(question, chunks):
+        return generate_grounded_answer(
+            question, chunks, structured_model=FakeModel(["S1"])
+        )
+
+    monkeypatch.setattr(main, "generate_grounded_answer", fake_generate)
+
+    response = client.post(
+        "/applications/1/documents/answer",
+        json={"question": "What is the payment latency threshold?"}
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "answered"
+    assert body["citations"] == ["S1"]
+    assert body["sources"] == [{"source_id": "S1", **chunk}]
+
+
+
+
+
+@pytest.mark.parametrize("error, expected_status", [
+    (GroundedAnswerInvalidOutput("Invalid citation"), 502),
+    (GroundedAnswerUnavailable("Provider unavailable"), 503),
+    (TimeoutError("Timed out"), 504),
+])
+def test_grounded_answer_provider_errors(incident_client, monkeypatch, error, expected_status):
+    client, _ = incident_client
+    monkeypatch.setattr(main, "semantic_search", lambda *args: [])
+
+    def fail_generate(*args):
+        raise error
+
+    monkeypatch.setattr(main, "generate_grounded_answer", fail_generate)
+    response = client.post(
+        "/applications/1/documents/answer",
+        json={"question": "What is the latency threshold?"}
+    )
+    assert response.status_code == expected_status, response.text

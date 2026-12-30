@@ -8,6 +8,17 @@ from sqlalchemy.exc import IntegrityError
 from database import get_db
 from schemas import IncidentCreate, IncidentRead, IncidentSummary, Status, DocumentCreate, DocumentRead, DocumentChunkRead
 import repository
+from schemas import GroundedQuestion, GroundedAnswerRead, GroundedSource
+from semantic_retrieval import semantic_search
+from grounded_answer import(
+        build_context, generate_grounded_answer, GroundedAnswerInvalidOutput
+)
+
+from openai import APITimeoutError, OpenAIError
+from pydantic import ValidationError
+from langchain_core.exceptions import OutputParserException
+from grounded_answer import GroundedAnswerUnavailable
+
 
 from ai_summary import SummaryTimeout, SummaryInvalidOutput, SummaryUnavailable
 
@@ -107,3 +118,32 @@ def search_documents(
         )
 
     return search_chunks(db, application_id, query, limit)
+
+
+@app.post(
+        "/applications/{application_id}/documents/answer",
+        response_model=GroundedAnswerRead,
+)
+def answer_documents(application_id: int, data: GroundedQuestion, db: DbSession):
+    if repository.get_application(db, application_id) is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+
+    chunks = semantic_search(db, application_id, data.question)
+    _, source_map = build_context(chunks)
+
+    try:
+        answer = generate_grounded_answer(data.question, chunks)
+    except (APITimeoutError, TimeoutError):
+        raise HTTPException(status_code=504, detail="Answer provider timed out")
+    except (GroundedAnswerInvalidOutput, ValidationError, OutputParserException):
+        raise HTTPException(status_code=502, detail="Invalid grounded answer")
+    except (GroundedAnswerUnavailable, OpenAIError) as exc:
+        print(type(exc).__name__, getattr(exc, "status_code", None), getattr(exc, "code", None))
+        raise HTTPException(status_code=503, detail="Answer provider unavailable")
+
+    sources = [
+        GroundedSource(source_id=label, **source_map[label])
+        for label in answer.citations
+    ]
+
+    return GroundedAnswerRead(**answer.model_dump(), sources=sources)

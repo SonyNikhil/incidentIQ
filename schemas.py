@@ -52,3 +52,28 @@ class DocumentChunkRead(BaseModel):
     chunk_index: int
     content: str
     score: float
+
+
+class GroundedAnswer(BaseModel):
+    answer: str
+    status: Literal["answered", "insufficient_evidence", "conflicting_evidence"]
+    citations: list[str]
+
+
+
+class GroundedSource(BaseModel):
+    source_id: str
+    document_id: int
+    name: str
+    version: int
+    chunk_index: int
+    content: str
+
+
+class GroundedAnswerRead(GroundedAnswer):
+    sources: list[GroundedSource]
+
+
+class GroundedQuestion(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra= "forbid")
+    question: str = Field(min_length=1, max_length=500)
